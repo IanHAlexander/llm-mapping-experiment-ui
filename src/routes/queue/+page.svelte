@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getQueue, resolveQueueItem } from '$lib/api';
+  import { getQueue, resolveQueueItem, clearQueue } from '$lib/api';
   import type { QueueItem } from '$lib/types';
   import {
     confidencePct,
@@ -15,6 +15,7 @@
   // Per-nominal local input state and busy flags.
   let corrections = $state<Record<string, string>>({});
   let resolving = $state<Record<string, boolean>>({});
+  let clearing = $state(false);
 
   onMount(loadQueue);
 
@@ -62,14 +63,41 @@
       delete resolving[item.nominal];
     }
   }
+
+  async function handleClear() {
+    if (!confirm(`Clear all ${items.length} pending items? This cannot be undone.`)) return;
+    clearing = true;
+    error = null;
+    try {
+      await clearQueue();
+      items = [];
+      corrections = {};
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Failed to clear queue';
+    } finally {
+      clearing = false;
+    }
+  }
 </script>
 
 <div class="space-y-6">
-  <div>
-    <h1 class="text-2xl font-semibold text-gray-900">Review Queue</h1>
-    <p class="mt-1 text-sm text-gray-500">
-      Low-confidence predictions awaiting human review.
-    </p>
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold text-gray-900">Review Queue</h1>
+      <p class="mt-1 text-sm text-gray-500">
+        Low-confidence predictions awaiting human review.
+      </p>
+    </div>
+    {#if items.length > 0}
+      <button
+        type="button"
+        onclick={handleClear}
+        disabled={clearing}
+        class="rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-medium text-red-600 shadow-sm transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {clearing ? 'Clearing…' : 'Clear queue'}
+      </button>
+    {/if}
   </div>
 
   {#if error}
@@ -100,7 +128,7 @@
               <th class="px-4 py-3">Description</th>
               <th class="px-4 py-3">Dept</th>
               <th class="px-4 py-3">Predicted Code</th>
-              <th class="px-4 py-3">USALI Name</th>
+              <th class="px-4 py-3">USALI Path</th>
               <th class="px-4 py-3 w-40">Confidence</th>
               <th class="px-4 py-3">Correct Code</th>
               <th class="px-4 py-3"></th>
@@ -115,7 +143,7 @@
                 </td>
                 <td class="px-4 py-3 text-gray-700">{item.dept_desc ?? '—'}</td>
                 <td class="px-4 py-3 font-mono font-medium text-gray-900">{item.code}</td>
-                <td class="px-4 py-3 text-gray-700">{item.description}</td>
+                <td class="px-4 py-3 text-gray-700">{item.usali_path ?? item.description}</td>
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2">
                     <div class="h-2 w-20 overflow-hidden rounded-full bg-gray-200">

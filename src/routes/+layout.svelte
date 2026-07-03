@@ -20,7 +20,7 @@
 
 <div class="min-h-screen bg-gray-50">
   <nav class="border-b border-gray-200 bg-white">
-    <div class="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
       <a href="/" class="text-lg font-bold text-indigo-600">GL → USALI Mapper</a>
       <div class="flex items-center gap-1">
         {#each links as link (link.href)}
@@ -37,7 +37,7 @@
     </div>
   </nav>
 
-  <main class="mx-auto max-w-5xl px-6 py-8">
+  <main class="mx-auto max-w-7xl px-6 py-8">
     {@render children()}
   </main>
 </div>

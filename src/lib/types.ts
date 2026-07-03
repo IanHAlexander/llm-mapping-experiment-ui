@@ -13,6 +13,7 @@ export interface QueueItem {
   nominal: string;
   code: string;
   description: string;
+  usali_path?: string;
   confidence: number;
   reasoning: string;
   source_description: string | null;

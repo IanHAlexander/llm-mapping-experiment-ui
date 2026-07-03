@@ -54,11 +54,42 @@ def _build_review_queue() -> Any:
     return ReviewQueue(_review_queue_file())
 
 
+_DEFAULT_USALI_CSV = str(
+    (Path(__file__).parent / "../../llm-mapping-experiment/data/usali12_codes.csv").resolve()
+)
+
+
+def _build_usali_lookup() -> dict[str, dict[str, str]]:
+    """Load USALI codes CSV into a {code: {department, category, description}} dict."""
+    lookup: dict[str, dict[str, str]] = {}
+    path = Path(os.getenv("USALI_CSV", _DEFAULT_USALI_CSV))
+    if not path.exists():
+        return lookup
+    with path.open(encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            code = row.get("code", "").strip()
+            if code:
+                lookup[code] = {
+                    "department": row.get("department", ""),
+                    "category": row.get("category", ""),
+                    "description": row.get("description", ""),
+                }
+    return lookup
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Initialise the mapping pipeline once, at startup."""
     if _MAPPER_SRC not in sys.path:
         sys.path.insert(0, _MAPPER_SRC)
+
+    # Pin the queue file path before importing the pipeline so that the
+    # pipeline's internal ReviewQueue writes to the same file that
+    # GET /api/queue reads from. Without this, the pipeline defaults to
+    # .queue/review.jsonl relative to CWD, which differs from the absolute
+    # path resolved in _DEFAULT_REVIEW_QUEUE_FILE.
+    os.environ.setdefault("REVIEW_QUEUE_FILE", _DEFAULT_REVIEW_QUEUE_FILE)
 
     from mapper.pipeline import MappingPipeline
 
@@ -72,6 +103,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         pipeline = MappingPipeline(use_trained=False)
 
     app.state.pipeline = pipeline
+    app.state.usali_lookup = _build_usali_lookup()
     try:
         yield
     finally:
@@ -217,10 +249,20 @@ async def map_upload(
 
 
 @app.get("/api/queue")
-def list_queue() -> dict[str, Any]:
+def list_queue(request: Request) -> dict[str, Any]:
     """List pending (unresolved) review-queue items."""
     queue = _build_review_queue()
-    return {"items": queue.list_pending()}
+    usali_lookup: dict[str, dict[str, str]] = getattr(request.app.state, "usali_lookup", {})
+    items = queue.list_pending()
+    for item in items:
+        code = str(item.get("code", ""))
+        meta = usali_lookup.get(code, {})
+        dept = meta.get("department", "")
+        cat = meta.get("category", "")
+        desc = meta.get("description", item.get("description", ""))
+        parts = [p for p in [dept, cat, desc] if p]
+        item["usali_path"] = " > ".join(parts) if parts else desc
+    return {"items": items}
 
 
 @app.post("/api/queue/resolve")
@@ -228,6 +270,15 @@ def resolve_queue_item(body: ResolveRequest) -> dict[str, Any]:
     """Resolve a queued prediction with the human-confirmed correct code."""
     queue = _build_review_queue()
     queue.resolve(body.nominal, body.correct_code)
+    return {"success": True}
+
+
+@app.delete("/api/queue")
+def clear_queue() -> dict[str, Any]:
+    """Delete all queue entries (resolved and unresolved) by removing the file."""
+    path = Path(_review_queue_file())
+    if path.exists():
+        path.unlink()
     return {"success": True}
 
 

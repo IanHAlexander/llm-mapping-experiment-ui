@@ -42,6 +42,12 @@ export async function getQueue(): Promise<{ items: QueueItem[] }> {
   return res.json();
 }
 
+export async function clearQueue(): Promise<{ success: boolean }> {
+  const res = await fetch('/api/queue', { method: 'DELETE' });
+  if (!res.ok) throw new Error(await readError(res));
+  return res.json();
+}
+
 export async function resolveQueueItem(
   nominal: string,
   correct_code: string
