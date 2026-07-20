@@ -1,14 +1,19 @@
-"""Optional S3 sync of the shared trained model into the local ``MODEL_DIR``.
+"""Optional sync of the trained model artefacts from S3 at startup.
 
-This module is only exercised at startup when ``SYNC_MODEL_FROM_S3`` is truthy.
-When enabled it downloads the three trained-model artefacts from the shared S3
-bucket into ``MODEL_DIR`` so this backend can load the same model that the
-sibling ``llm-mapping-experiment`` repo trains/uploads. When disabled (the
-default) nothing here runs, preserving the existing local-dev behaviour.
-
-``boto3`` is an optional dependency (installed via the ``aws`` extra). It is
-imported lazily inside :func:`sync_model_from_s3` so the app runs without it
-whenever S3 sync is turned off.
+Why: keeps this API's local model in sync with the canonical artefacts that an
+external training job publishes to S3, without a human running the sibling
+repo's manual ``scripts/model_sync.py`` step. The behaviour is gated behind an
+environment variable so the default local-dev flow (``USE_TRAINED=true``,
+loading from the local ``.trained_model/``) is completely unchanged when the
+gate is unset.
+What: downloads ``classifier.joblib``, ``label_encoder.joblib`` and
+``code_to_name.joblib`` from ``s3://<bucket>/models/<version>/`` into the target
+model directory *before* the pipeline loads them. Fails gracefully — missing
+credentials, a missing bucket/object, or a missing ``boto3`` install all log a
+warning and fall back to whatever model files already exist locally, never
+crashing the app.
+Test: see ``api/tests/test_model_sync.py`` (moto-mocked S3 for the happy path
+plus ``unittest.mock`` for failure/fallback paths); no real AWS creds required.
 """
 
 from __future__ import annotations
@@ -17,104 +22,149 @@ import logging
 import os
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("api.model_sync")
 
-# S3 location of the shared trained model. Kept as module-level constants (not
-# inlined) so the bucket/prefix are easy to find and change. This mirrors the
-# bucket/layout used by the sibling repo's scripts/model_sync.py:
+# S3 layout — mirrors scripts/model_sync.py in the sibling training repo:
 #   s3://hotstats-llm-mapping/models/<version>/<artefact>
 S3_BUCKET = "hotstats-llm-mapping"
-S3_MODEL_PREFIX = "models"
-
-# The three artefacts that ``TrainedClassifier`` loads from ``MODEL_DIR`` via
-# ``joblib.load()``.
+MODEL_PREFIX = "models"
 MODEL_ARTIFACTS: tuple[str, ...] = (
     "classifier.joblib",
     "label_encoder.joblib",
     "code_to_name.joblib",
 )
 
-# Env var names and defaults, centralised to avoid magic strings.
+# Environment variable names (kept here so callers and tests share one source).
 ENV_SYNC_ENABLED = "SYNC_MODEL_FROM_S3"
 ENV_MODEL_VERSION = "MODEL_VERSION"
+ENV_S3_BUCKET = "MODEL_S3_BUCKET"
+
 DEFAULT_MODEL_VERSION = "latest"
-
-_TRUTHY_VALUES = {"true", "1"}
-
-
-def _truthy(value: str | None) -> bool:
-    """Return True for case-insensitive ``"true"``/``"1"`` values.
-
-    Why: several env-flag reads need identical truthiness rules; centralising
-    them avoids subtly inconsistent parsing.
-    What: normalises ``value`` and tests membership in the truthy set.
-    Test: assert True for "true", "TRUE", "1"; False for None, "", "false", "0".
-    """
-    return (value or "").strip().lower() in _TRUTHY_VALUES
+_TRUTHY = {"true", "1", "yes", "on"}
 
 
 def sync_enabled() -> bool:
-    """Return True only when S3 model sync is explicitly opted into.
+    """Return whether S3 model sync is switched on.
 
-    Why: the default local-dev startup must be completely unchanged, so sync
-    runs only when the operator sets the flag.
-    What: reads ``SYNC_MODEL_FROM_S3`` and applies :func:`_truthy`.
-    Test: set the env var to "true"/"1" -> True; unset or "false" -> False.
+    Why: single source of truth for the feature gate so startup and tests agree.
+    What: True when ``SYNC_MODEL_FROM_S3`` is a truthy string (true/1/yes/on),
+    case-insensitive; False (default) otherwise.
+    Test: monkeypatch the env var and assert True for "true"/"1" and False when
+    unset or "false".
     """
-    return _truthy(os.getenv(ENV_SYNC_ENABLED))
+    return os.getenv(ENV_SYNC_ENABLED, "").strip().lower() in _TRUTHY
 
 
-def sync_model_from_s3(model_dir: str) -> bool:
-    """Download the shared trained model from S3 into ``model_dir``.
+def model_version() -> str:
+    """Return the S3 model version/prefix to pull.
 
-    Why: lets the backend pull the common trained model at startup instead of
-    requiring it to already exist locally, while never being able to crash or
-    block startup if S3/credentials are unavailable.
-    What: no-op returning False unless :func:`sync_enabled`; otherwise downloads
-    each of :data:`MODEL_ARTIFACTS` from
-    ``s3://{S3_BUCKET}/{S3_MODEL_PREFIX}/{MODEL_VERSION}/`` into ``model_dir``
-    (created if missing). On ANY error (boto3 missing, no credentials, missing
-    bucket/prefix/object, or any other boto3 error) it logs a warning and
-    returns False so the caller falls back to whatever is already in
-    ``model_dir``.
-    Test: with a moto-mocked bucket containing the artefacts -> files written,
-    returns True; with no bucket/credentials -> warning logged, returns False,
-    and no exception propagates.
-
-    Returns True only when all artefacts were downloaded successfully.
+    Why: lets deployments pin a specific published model without code changes.
+    What: value of ``MODEL_VERSION`` env var, defaulting to ``"latest"``.
+    Test: assert default is "latest" and that a set env var is returned verbatim.
     """
-    if not sync_enabled():
-        return False
+    return os.getenv(ENV_MODEL_VERSION, DEFAULT_MODEL_VERSION).strip() or DEFAULT_MODEL_VERSION
 
-    version = os.getenv(ENV_MODEL_VERSION, DEFAULT_MODEL_VERSION)
-    prefix = f"{S3_MODEL_PREFIX}/{version}"
+
+def s3_bucket() -> str:
+    """Return the S3 bucket holding model artefacts.
+
+    Why: overridable for testing/alternate environments while defaulting to the
+    shared production bucket.
+    What: value of ``MODEL_S3_BUCKET`` env var, defaulting to ``S3_BUCKET``.
+    Test: assert default equals S3_BUCKET and env override is honoured.
+    """
+    return os.getenv(ENV_S3_BUCKET, S3_BUCKET).strip() or S3_BUCKET
+
+
+def sync_model_from_s3(
+    model_dir: str | os.PathLike[str],
+    *,
+    bucket: str | None = None,
+    version: str | None = None,
+    artifacts: tuple[str, ...] = MODEL_ARTIFACTS,
+) -> bool:
+    """Download model artefacts from S3 into ``model_dir``.
+
+    Why: refreshes the local model with the canonical S3 copy before it is
+    loaded, while guaranteeing S3 problems never take the API down.
+    What: downloads each artefact from ``s3://<bucket>/models/<version>/`` into
+    ``model_dir`` (created if needed). Returns True only if every artefact was
+    downloaded; on any failure (no boto3, no credentials, missing object) it
+    logs a warning and returns False, leaving any pre-existing local files in
+    place.
+    Test: happy path verified with moto; failure paths verified by mocking the
+    boto3 client to raise ``NoCredentialsError`` / ``ClientError``.
+    """
+    version = version or model_version()
+    bucket = bucket or s3_bucket()
+    dest = Path(model_dir)
 
     try:
-        # Imported lazily: boto3 is only required when sync is enabled.
         import boto3
-
-        client = boto3.client("s3")
-        destination = Path(model_dir)
-        destination.mkdir(parents=True, exist_ok=True)
-
-        for artifact in MODEL_ARTIFACTS:
-            key = f"{prefix}/{artifact}"
-            local_path = destination / artifact
-            logger.info(
-                "Syncing model artefact s3://%s/%s -> %s",
-                S3_BUCKET,
-                key,
-                local_path,
-            )
-            client.download_file(S3_BUCKET, key, str(local_path))
-    except Exception as exc:
-        # Never fail startup because of a sync problem; fall back to local files.
+        from botocore.exceptions import (
+            BotoCoreError,
+            ClientError,
+            NoCredentialsError,
+        )
+    except ImportError:
         logger.warning(
-            "Skipping S3 model sync (falling back to local MODEL_DIR=%s): %s",
-            model_dir,
+            "boto3 is not installed; skipping S3 model sync and using local "
+            "model files. Install it via the 'aws' extra (pip install '.[aws]')."
+        )
+        return False
+
+    try:
+        client = boto3.client("s3")
+    except (BotoCoreError, NoCredentialsError, ValueError) as exc:
+        logger.warning(
+            "Could not create an S3 client (%s); falling back to local model "
+            "files.",
             exc,
         )
         return False
 
-    logger.info("S3 model sync complete (version=%s).", version)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    for artefact in artifacts:
+        key = f"{MODEL_PREFIX}/{version}/{artefact}"
+        target = dest / artefact
+        try:
+            logger.info("Syncing s3://%s/%s -> %s", bucket, key, target)
+            client.download_file(bucket, key, str(target))
+        except (BotoCoreError, ClientError, NoCredentialsError) as exc:
+            logger.warning(
+                "Failed to download s3://%s/%s (%s); falling back to local "
+                "model files.",
+                bucket,
+                key,
+                exc,
+            )
+            return False
+
+    logger.info(
+        "S3 model sync complete (bucket=%s, version=%s, %d artefacts).",
+        bucket,
+        version,
+        len(artifacts),
+    )
     return True
+
+
+def maybe_sync_model(model_dir: str | os.PathLike[str]) -> bool:
+    """Sync the model from S3 only when the feature gate is enabled.
+
+    Why: keeps the gating decision in one place so the startup path stays a
+    single call and disabled deployments make no S3 calls at all.
+    What: returns False immediately (no boto3 import, no network) when
+    ``SYNC_MODEL_FROM_S3`` is unset/false; otherwise delegates to
+    :func:`sync_model_from_s3` and returns its success flag.
+    Test: with the gate off, assert boto3 is never touched; with it on, assert
+    the download path runs.
+    """
+    if not sync_enabled():
+        logger.debug(
+            "S3 model sync disabled (%s not truthy); using local model files.",
+            ENV_SYNC_ENABLED,
+        )
+        return False
+    return sync_model_from_s3(model_dir)

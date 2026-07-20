@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from model_sync import sync_model_from_s3
+from model_sync import maybe_sync_model
 
 if TYPE_CHECKING:  # pragma: no cover - import only for type checking
     from mapper.pipeline import MappingPipeline
@@ -100,11 +100,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         model_dir = os.getenv(
             "MODEL_DIR", "../../llm-mapping-experiment/.trained_model"
         )
-        # Optionally pull the shared trained model from S3 into MODEL_DIR
-        # BEFORE constructing the pipeline. No-op unless SYNC_MODEL_FROM_S3 is
-        # truthy; never raises, so a sync failure just falls back to whatever
-        # already exists locally in MODEL_DIR.
-        sync_model_from_s3(model_dir)
+        # Optionally refresh the local model from S3 before it is loaded. This
+        # is gated behind SYNC_MODEL_FROM_S3 and is a no-op (no S3 calls) when
+        # unset, so default local-dev behaviour is unchanged. S3 failures are
+        # swallowed inside maybe_sync_model, falling back to local files.
+        maybe_sync_model(model_dir)
         pipeline = MappingPipeline(use_trained=True, model_dir=model_dir)
     else:
         pipeline = MappingPipeline(use_trained=False)

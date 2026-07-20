@@ -10,10 +10,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# boto3 is only exercised at runtime when SYNC_MODEL_FROM_S3 is truthy (S3
-# model sync at startup, see api/model_sync.py). Kept as an optional extra so
-# the app runs without AWS deps in local dev. Install with: uv sync --extra aws
-# (mirrors the sibling llm-mapping-experiment repo's `aws` extra).
+# Enables syncing the trained model from S3 on startup (SYNC_MODEL_FROM_S3).
+# Mirrors the sibling training repo's `aws` extra convention.
 aws = ["boto3>=1.34.0"]
 
 [dependency-groups]
@@ -30,5 +28,5 @@ dev = [
 llm-mapping-experiment = { path = "../../llm-mapping-experiment", editable = true }
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
 pythonpath = ["."]
+testpaths = ["tests"]
