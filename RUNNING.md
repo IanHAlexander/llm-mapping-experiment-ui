@@ -30,6 +30,36 @@ pkill -f "uvicorn main:app"  # backend
 pkill -f "uv run"            # backend uv wrapper
 ```
 
-## Known issues / follow-ups (as of 2026-07-17, not yet actioned)
-- **Python version mismatch**: the `api/.venv` runs Python 3.9.6, but `api/pyproject.toml` requires `>=3.12`. Backend still runs, but this is a latent risk on a clean rebuild.
-- **Outdated dependencies**: 8 npm packages have updates (including major bumps: vite 6→8, typescript 5→7, @sveltejs/vite-plugin-svelte 5→7) and ~30 Python packages. Upgrades were deferred; a full upgrade + Python 3.12 alignment should be done on a branch with a QA pass.
+## Known issues / follow-ups (as of 2026-07-20)
+
+- **Duplicate items crash /queue (GitHub issue #4)** — `/queue` crashes with a fatal Svelte 5 `each_key_duplicate` error at `src/routes/queue/+page.svelte:138` (keyed each on `item.nominal`, but backend `/api/queue` returns duplicate nominals — observed 4854 rows / 2656 unique). Spinner hangs forever; table never mounts. Home `/` unaffected; backend responds fine (~27ms). Fix: unique each-key (row id or `item.nominal + '::' + index`) AND dedupe/reject duplicates server-side in the `api/main.py` `/api/queue` handler. Status: OPEN.
+
+- **First file drop produces no downloaded result file, second works (NOT ticketed yet)** — Frontend download bug in `src/routes/batch/+page.svelte:27-32`: `URL.revokeObjectURL(url)` called synchronously in the same tick as `a.click()`, and the anchor is never appended to the DOM. Timing/browser-sensitive. Backend `/api/map/upload` returns a full valid CSV on both first and second upload (verified) — purely frontend. Amplifier: trained classifier encoder is lazy-loaded on first `predict()` (`trained_classifier.py:495`), making the first upload slow and widening the race. Fix: `document.body.appendChild(a)` before click, `a.remove()` after, `setTimeout(() => URL.revokeObjectURL(url), 1000)`, and read `blob.text()` before creating the object URL. Optional: warm the classifier in the FastAPI lifespan. Status: root-caused, NOT ticketed, NOT fixed.
+
+- **Outdated dependencies**: `uv` runs backend tests on Python 3.14.6 (satisfies `>=3.12` in `api/pyproject.toml`). Deps generally outdated: npm majors vite 6→8, TS 5→7; ~30 Python packages. Upgrades remain deferred pending full branch + QA pass.
+
+## S3 model sync (backend)
+
+Feature merged via PR #2/#3. Allows trained classifier to sync from AWS S3 on startup (gated by env var, safe defaults).
+
+**Public API** (`api/model_sync.py`):
+- `sync_enabled()` — check if sync is enabled
+- `model_version()` — get env `MODEL_VERSION` (default `latest`)
+- `s3_bucket()` — get env `MODEL_S3_BUCKET` (default `hotstats-llm-mapping`)
+- `sync_model_from_s3(model_dir, ...)` — downloads `classifier.joblib`, `label_encoder.joblib`, `code_to_name.joblib` from `s3://<bucket>/models/<version>/`
+- `maybe_sync_model(model_dir)` — gated entrypoint
+
+**Enablement**:
+- Set env `SYNC_MODEL_FROM_S3` to a truthy value (`true/1/yes/on`); off (default local dev) = no-op, no S3 calls
+- `api/main.py` calls `maybe_sync_model(model_dir)` in FastAPI lifespan before constructing `MappingPipeline` (when `USE_TRAINED` is set)
+- Graceful fallback if boto3/credentials/objects missing (never crashes)
+
+**Testing**:
+- Backend tests: `cd api && uv run pytest` (22 tests pass)
+
+## Session log
+
+### 2026-07-20
+- Completed: resolved merge conflict on PR #2 (S3 model sync) — 22/22 backend tests pass, PR merged. Created issue #4 (duplicate /queue crash).
+- Key findings: /queue hang = Svelte each_key_duplicate crash (issue #4); first-drop no-download = unsafe blob-download in batch/+page.svelte (not ticketed).
+- Next: fix issue #4; ticket + fix batch download bug; consider deleting merged branch feat/1-s3-model-sync.
