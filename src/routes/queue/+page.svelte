@@ -135,7 +135,10 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-200">
-            {#each items as item (item.nominal)}
+            <!-- Composite key (nominal + index) guarantees uniqueness even if the
+                 backend ever returns duplicate nominals, avoiding Svelte's fatal
+                 `each_key_duplicate` error that previously blocked the whole table. -->
+            {#each items as item, index (`${item.nominal}::${index}`)}
               <tr class="align-top">
                 <td class="px-4 py-3 font-mono text-gray-900">{item.nominal}</td>
                 <td class="px-4 py-3 text-gray-700">
