@@ -21,15 +21,22 @@
     successMessage = null;
 
     try {
+      // `uploadCsv` resolves via `response.blob()`, so the body is fully
+      // buffered before we build the object URL — no premature-read race.
       const blob = await uploadCsv(file);
 
       // Trigger automatic download of the results CSV.
+      // The anchor must be in the DOM before `click()` and the object URL
+      // must outlive the click; revoking synchronously in the same tick can
+      // drop the download in some browsers (GitHub issue #5).
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = 'results.csv';
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
 
       const text = await blob.text();
       const rows = countRows(text);
