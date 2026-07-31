@@ -44,6 +44,31 @@ def _review_queue_file() -> str:
     return os.getenv("REVIEW_QUEUE_FILE", _DEFAULT_REVIEW_QUEUE_FILE)
 
 
+def _dedupe_pending_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse pending queue items to one row per nominal, keeping the first.
+
+    Why: The review-queue JSONL appends a new record every time a nominal is
+    classified with low confidence, so the same logical nominal can appear many
+    times (production: 4854 rows / 2656 unique). ``ReviewQueue.resolve`` keys
+    only on the nominal and marks *every* matching unresolved record resolved at
+    once, so duplicate rows are never independently actionable — surfacing them
+    would only crash the keyed table client-side and confuse reviewers.
+    What: Returns items in original order with later occurrences of an
+    already-seen nominal dropped.
+    Test: Feed a list with two records sharing a nominal and assert the result
+    has one entry for that nominal, preserving the first occurrence's fields.
+    """
+    seen: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for item in items:
+        nominal = str(item.get("nominal", ""))
+        if nominal in seen:
+            continue
+        seen.add(nominal)
+        deduped.append(item)
+    return deduped
+
+
 def _build_review_queue() -> Any:
     """Construct a :class:`ReviewQueue` bound to the configured queue file.
 
@@ -260,7 +285,9 @@ def list_queue(request: Request) -> dict[str, Any]:
     """List pending (unresolved) review-queue items."""
     queue = _build_review_queue()
     usali_lookup: dict[str, dict[str, str]] = getattr(request.app.state, "usali_lookup", {})
-    items = queue.list_pending()
+    # Dedupe by nominal so the response carries no duplicate logical rows; the
+    # frontend keys its table on nominal and resolution is nominal-scoped.
+    items = _dedupe_pending_items(queue.list_pending())
     for item in items:
         code = str(item.get("code", ""))
         meta = usali_lookup.get(code, {})

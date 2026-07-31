@@ -63,3 +63,8 @@ Feature merged via PR #2/#3. Allows trained classifier to sync from AWS S3 on st
 - Completed: resolved merge conflict on PR #2 (S3 model sync) — 22/22 backend tests pass, PR merged. Created issue #4 (duplicate /queue crash).
 - Key findings: /queue hang = Svelte each_key_duplicate crash (issue #4); first-drop no-download = unsafe blob-download in batch/+page.svelte (not ticketed).
 - Next: fix issue #4; ticket + fix batch download bug; consider deleting merged branch feat/1-s3-model-sync.
+
+### 2026-07-29
+- Completed: Verified backend (FastAPI/uvicorn, port 8000) and frontend (Vite/SvelteKit, port 5173) dev servers were already running and healthy (health check, HTTP 200, and Vite /api proxy to backend all verified with curl). Later in session, cleanly stopped both servers via `pkill -f "uvicorn main:app"` and `pkill -f "vite dev"`, confirmed via lsof that ports 8000/5173/5174 were freed and curl calls to both failed as expected.
+- Key finding: No new bugs surfaced this session; the two known open issues remain outstanding — duplicate-nominal crash on /queue (GitHub issue #4) and the unticketed first-file-drop no-download bug in src/routes/batch/+page.svelte (still not ticketed, still not fixed).
+- Next: Fix issue #4 (unique each-key + server-side dedupe in api/main.py /api/queue handler); file a ticket for the batch download race and apply the fix described earlier in this doc (appendChild before click, remove after, delayed revokeObjectURL, read blob.text() first); servers are currently stopped — restart per the "Backend"/"Frontend" sections above when resuming work.
