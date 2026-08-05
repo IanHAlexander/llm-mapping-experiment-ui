@@ -30,11 +30,11 @@ pkill -f "uvicorn main:app"  # backend
 pkill -f "uv run"            # backend uv wrapper
 ```
 
-## Known issues / follow-ups (as of 2026-07-20)
+## Known issues / follow-ups (as of 2026-08-05)
 
-- **Duplicate items crash /queue (GitHub issue #4)** — `/queue` crashes with a fatal Svelte 5 `each_key_duplicate` error at `src/routes/queue/+page.svelte:138` (keyed each on `item.nominal`, but backend `/api/queue` returns duplicate nominals — observed 4854 rows / 2656 unique). Spinner hangs forever; table never mounts. Home `/` unaffected; backend responds fine (~27ms). Fix: unique each-key (row id or `item.nominal + '::' + index`) AND dedupe/reject duplicates server-side in the `api/main.py` `/api/queue` handler. Status: OPEN.
+- **RESOLVED: Duplicate items crash /queue (GitHub issue #4)** — Fixed via unique composite each-key (`nominal::index`) in `src/routes/queue/+page.svelte` + server-side dedup (`_dedupe_pending_items()`) in `api/main.py`'s `GET /api/queue` handler. **PR #6, merge commit `06372d4`**. QA-verified: `/api/queue` deduped 4→2 rows, `/queue` rendered with zero console errors.
 
-- **First file drop produces no downloaded result file, second works (NOT ticketed yet)** — Frontend download bug in `src/routes/batch/+page.svelte:27-32`: `URL.revokeObjectURL(url)` called synchronously in the same tick as `a.click()`, and the anchor is never appended to the DOM. Timing/browser-sensitive. Backend `/api/map/upload` returns a full valid CSV on both first and second upload (verified) — purely frontend. Amplifier: trained classifier encoder is lazy-loaded on first `predict()` (`trained_classifier.py:495`), making the first upload slow and widening the race. Fix: `document.body.appendChild(a)` before click, `a.remove()` after, `setTimeout(() => URL.revokeObjectURL(url), 1000)`, and read `blob.text()` before creating the object URL. Optional: warm the classifier in the FastAPI lifespan. Status: root-caused, NOT ticketed, NOT fixed.
+- **RESOLVED: First file drop produces no downloaded result file (GitHub issue #5)** — Fixed DOM/timing race in `src/routes/batch/+page.svelte`: appended anchor before click, removed after, deferred `URL.revokeObjectURL()` via `setTimeout(...,1000)`. **PR #7, merge commit `b5fd1f2`**. QA-verified: first cold-start upload produced 776-byte `results.csv` download.
 
 - **Outdated dependencies**: `uv` runs backend tests on Python 3.14.6 (satisfies `>=3.12` in `api/pyproject.toml`). Deps generally outdated: npm majors vite 6→8, TS 5→7; ~30 Python packages. Upgrades remain deferred pending full branch + QA pass.
 
@@ -68,3 +68,11 @@ Feature merged via PR #2/#3. Allows trained classifier to sync from AWS S3 on st
 - Completed: Verified backend (FastAPI/uvicorn, port 8000) and frontend (Vite/SvelteKit, port 5173) dev servers were already running and healthy (health check, HTTP 200, and Vite /api proxy to backend all verified with curl). Later in session, cleanly stopped both servers via `pkill -f "uvicorn main:app"` and `pkill -f "vite dev"`, confirmed via lsof that ports 8000/5173/5174 were freed and curl calls to both failed as expected.
 - Key finding: No new bugs surfaced this session; the two known open issues remain outstanding — duplicate-nominal crash on /queue (GitHub issue #4) and the unticketed first-file-drop no-download bug in src/routes/batch/+page.svelte (still not ticketed, still not fixed).
 - Next: Fix issue #4 (unique each-key + server-side dedupe in api/main.py /api/queue handler); file a ticket for the batch download race and apply the fix described earlier in this doc (appendChild before click, remove after, delayed revokeObjectURL, read blob.text() first); servers are currently stopped — restart per the "Backend"/"Frontend" sections above when resuming work.
+
+### 2026-08-05
+- Completed: Fixed and merged two bugs — **issue #4** (duplicate /queue crash, PR #6, `06372d4`) and **issue #5** (first-file-drop no-download, PR #7, `b5fd1f2`). Both merged to `main`, verified against live running app before merge.
+  - Issue #4: Unique composite each-key (`nominal::index`) in `src/routes/queue/+page.svelte` + server-side dedup in `api/main.py` `/api/queue` handler. QA: `/api/queue` deduped 4→2 rows, page renders with zero console errors.
+  - Issue #5: DOM/timing race fixed by appending anchor before click, removing after, deferring `URL.revokeObjectURL()` via `setTimeout(...,1000)`. QA: first cold-start upload produced valid 776-byte `results.csv` download.
+  - Cleanup: worktrees removed (`git worktree remove` + prune). Local `main` confirmed in sync with `origin/main`.
+- Key finding: Most of session's later work moved to sibling `llm-mapping-experiment` repo for model-accuracy experiments (see that repo's session-2026-08-05.md) — no further bugs from this session besides pre-existing outdated-dependencies item.
+- Next: Outdated dependencies remain open; fixes deferred pending full branch + QA pass.
